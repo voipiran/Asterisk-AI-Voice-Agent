@@ -49,8 +49,23 @@ die() { printf '[update-server] ERROR: %s\n' "$*" >&2; exit 1; }
 branch="$(git rev-parse --abbrev-ref HEAD)"
 [ "$branch" = "$BRANCH" ] || die "expected branch '$BRANCH' (current: $branch)"
 
+state_hashes_before="$(mktemp)"
+tmp_paths="$(mktemp)"
+trap 'rm -f "$state_hashes_before" "$tmp_paths"' EXIT
+hash_applied_state() {
+    [ -f "$ROOT/.voipiran-state/modified.txt" ] || return 0
+    while IFS= read -r f; do
+        [ -n "$f" ] && [ -f "$ROOT/$f" ] && sha256sum "$ROOT/$f"
+    done < "$ROOT/.voipiran-state/modified.txt"
+    if [ -f "$ROOT/.voipiran-state/added.txt" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] && [ -f "$ROOT/$f" ] && sha256sum "$ROOT/$f"
+        done < "$ROOT/.voipiran-state/added.txt"
+    fi
+}
 if [ -d "$ROOT/.voipiran-state" ]; then
     log "reverting applied customizations"
+    hash_applied_state > "$state_hashes_before"
     bash "$ROOT/voipiran/scripts/apply-custom.sh" --target "$ROOT" --revert
 fi
 
@@ -82,14 +97,16 @@ fi
 log "applying customizations"
 bash "$ROOT/voipiran/scripts/apply-custom.sh" --target "$ROOT"
 
-# Collect changed paths from the source update and the custom manifest.
-tmp_paths="$(mktemp)"
-trap 'rm -f "$tmp_paths"' EXIT
+# Collect changed paths from the source update and from applied customizations
+# whose content actually changed (avoids rebuilding on every update just
+# because a patch is applied).
+state_hashes_after="$(mktemp)"
+hash_applied_state > "$state_hashes_after"
 {
     git diff --name-only "$old_head" HEAD
-    [ -f "$ROOT/.voipiran-state/modified.txt" ] && cat "$ROOT/.voipiran-state/modified.txt"
-    [ -f "$ROOT/.voipiran-state/added.txt" ] && cat "$ROOT/.voipiran-state/added.txt"
+    diff "$state_hashes_before" "$state_hashes_after" 2>/dev/null | awk '/^[<>] / {print $3}' || true
 } | LC_ALL=C sort -u > "$tmp_paths"
+rm -f "$state_hashes_after"
 
 needs_build_ui=false
 needs_build_engine=false
