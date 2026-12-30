@@ -195,6 +195,12 @@ upsert_env() {
     fi
 }
 
+if [ ! -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/.env.example" ]; then
+    cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
+    chmod 600 "$INSTALL_DIR/.env"
+    info "created .env from .env.example (preflight skipped or did not create it)"
+fi
+
 if [ -f "$INSTALL_DIR/.env" ]; then
     log "Updating Issabel-specific values in .env"
     upsert_env "$INSTALL_DIR/.env" HOST_PROJECT_ROOT "$INSTALL_DIR"
@@ -206,10 +212,11 @@ if [ -f "$INSTALL_DIR/.env" ]; then
         warn "user 'asterisk' not found; ASTERISK_UID/GID left unchanged"
     fi
     if command -v stat >/dev/null 2>&1 && [ -S /var/run/docker.sock ]; then
-        upsert_env "$INSTALL_DIR/.env" DOCKER_GID "$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+        docker_gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
+        [ -n "$docker_gid" ] && upsert_env "$INSTALL_DIR/.env" DOCKER_GID "$docker_gid"
     fi
 else
-    warn ".env was not created (preflight skipped?). Upstream install will create defaults."
+    warn ".env is missing and .env.example not found; upstream install will create defaults."
 fi
 
 if [ "$PREPARE_ONLY" = true ]; then
