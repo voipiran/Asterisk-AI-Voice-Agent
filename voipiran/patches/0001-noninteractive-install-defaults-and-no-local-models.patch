@@ -1,0 +1,238 @@
+diff --git a/install.sh b/install.sh
+index dbe182c0..9044e016 100755
+--- a/install.sh
++++ b/install.sh
+@@ -46,6 +46,11 @@ prepare_host_network() {
+ }
+ 
+ start_optional_bot() {
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ] && \
++        ! grep -qE '^AVA_BOT_ENABLED=(true|1|yes|on)[[:space:]]*$' .env 2>/dev/null; then
++        print_info "Non-interactive mode: skipping optional AVA Bot (set AVA_BOT_ENABLED=true in .env to enable)"
++        return 0
++    fi
+     prepare_host_network
+     if ! AAVA_COMPOSE_BIN="${COMPOSE_BIN:-}" bash ./scripts/optional-bot.sh; then
+         print_warning "AVA Bot unavailable. Retry with ./scripts/optional-bot.sh."
+@@ -929,6 +934,10 @@ wait_for_local_ai_health() {
+     echo "  du -sh models/*"
+     echo ""
+     
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        print_warning "Non-interactive mode: continuing without confirmed local_ai_server health"
++        return 0
++    fi
+     read -p "Continue anyway? [y/N]: " continue_anyway
+     if [[ "$continue_anyway" =~ ^[Yy]$ ]]; then
+         print_warning "Continuing without confirmed local_ai_server health..."
+@@ -950,6 +959,29 @@ configure_env() {
+     if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
+         print_info "Running in non-interactive mode (INSTALL_NONINTERACTIVE=1)"
+         ensure_env_file
++        upsert_env HOST_PROJECT_ROOT "$(pwd -P)"
++        ensure_docker_sock_env
++        if ! grep -qE '^JWT_SECRET=.+$' .env || grep -qE '^JWT_SECRET=(changeme|change-me-please)$' .env; then
++            local jwt_secret=""
++            if command -v openssl >/dev/null 2>&1; then
++                jwt_secret="$(openssl rand -hex 32 2>/dev/null || true)"
++            fi
++            if [ -z "$jwt_secret" ] && command -v python3 >/dev/null 2>&1; then
++                jwt_secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null || true)"
++            fi
++            if [ -n "$jwt_secret" ]; then
++                upsert_env JWT_SECRET "$jwt_secret"
++                print_success "Generated JWT_SECRET for Admin UI"
++            fi
++        fi
++        GREETING="$(persona_env_default GREETING)"
++        AI_ROLE="$(persona_env_default AI_ROLE)"
++        [ -n "$GREETING" ] || GREETING="Hello, how can I help you today?"
++        [ -n "$AI_ROLE" ] || AI_ROLE="You are a concise and helpful voice assistant."
++        export GREETING AI_ROLE
++        rm -f .env.bak 2>/dev/null || true
++        chown "1000:$(id -g)" .env 2>/dev/null || true
++        chmod 640 .env 2>/dev/null || true
+         print_info "Using existing .env configuration or defaults"
+         return 0
+     fi
+@@ -1120,7 +1152,18 @@ select_config_template() {
+     echo ""
+     echo "💡 You can switch pipelines anytime by editing ai-agent.yaml"
+     echo ""
+-    read -p "Enter your default pipeline [3]: " cfg_choice
++    local cfg_choice
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        cfg_choice="${AVA_DEFAULT_PIPELINE:-1}"
++        print_info "Non-interactive mode: default pipeline '${cfg_choice}' (set AVA_DEFAULT_PIPELINE to override)"
++    else
++        read -p "Enter your default pipeline [3]: " cfg_choice
++    fi
++    case "$cfg_choice" in
++        openai_realtime|openai|realtime) cfg_choice=1 ;;
++        deepgram) cfg_choice=2 ;;
++        local_hybrid|local) cfg_choice=3 ;;
++    esac
+     
+     # Map choices to profiles and config files
+     CFG_DST="config/ai-agent.yaml"
+@@ -1159,8 +1202,9 @@ select_config_template() {
+         exit 1
+     fi
+     
+-    # Backup existing config if present
+-    if [ -f "$CFG_DST" ]; then
++    # Backup existing config if present (interactive mode only; non-interactive
++    # keeps the tracked upstream file pristine and writes local overrides).
++    if [ "${INSTALL_NONINTERACTIVE:-0}" != "1" ] && [ -f "$CFG_DST" ]; then
+         cp "$CFG_DST" "${CFG_DST}.backup.$(date +%s)"
+         print_info "Backed up existing config to ${CFG_DST}.backup.*"
+     fi
+@@ -1170,17 +1214,68 @@ select_config_template() {
+     # Smart API key prompting based on profile needs
+     prompt_required_api_keys
+     
+-    # Ensure yq is available and configure the chosen provider
+-    ensure_yq || true
+-    update_yaml_llm || true
+-    enable_chosen_provider
+-    
+-    # Handle local AI server setup (always ask, regardless of choice)
+-    prompt_local_ai_setup
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        # Handle local AI server setup first (default: disabled, no model downloads)
++        prompt_local_ai_setup
++        write_local_site_defaults
++    else
++        # Ensure yq is available and configure the chosen provider
++        ensure_yq || true
++        update_yaml_llm || true
++        enable_chosen_provider
++
++        # Handle local AI server setup (always ask, regardless of choice)
++        prompt_local_ai_setup
++    fi
++}
++
++# Non-interactive installs keep tracked upstream config/ai-agent.yaml pristine
++# (so updates stay conflict-free) and persist defaults in the git-ignored local
++# override file that upstream deep-merges at runtime.
++write_local_site_defaults() {
++    local local_cfg="config/ai-agent.local.yaml"
++    if [ -f "$local_cfg" ]; then
++        print_info "Keeping existing $local_cfg (site overrides)"
++        return 0
++    fi
++    local local_enabled="false"
++    [ "${LOCAL_AI_SETUP:-0}" -eq 1 ] && local_enabled="true"
++    {
++        echo "# Site defaults written by install.sh non-interactive mode."
++        echo "# Deep-merged over config/ai-agent.yaml; safe to edit and preserved on updates."
++        echo "default_provider: ${ACTIVE_PROVIDER}"
++        echo "providers:"
++        echo "  local:"
++        echo "    enabled: ${local_enabled}"
++        case "$ACTIVE_PROVIDER" in
++            openai_realtime)
++                echo "  openai_realtime:"
++                echo "    enabled: true"
++                ;;
++            deepgram)
++                echo "  deepgram:"
++                echo "    enabled: true"
++                ;;
++        esac
++        if [[ "${GREETING:-}" != *$'\n'* && "${AI_ROLE:-}" != *$'\n'* ]]; then
++            local g_esc r_esc
++            g_esc=$(printf '%s' "${GREETING:-Hello, how can I help you today?}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
++            r_esc=$(printf '%s' "${AI_ROLE:-You are a concise and helpful voice assistant.}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
++            echo "llm:"
++            echo "  initial_greeting: \"${g_esc}\""
++            echo "  prompt: \"${r_esc}\""
++        fi
++    } > "$local_cfg"
++    chmod 640 "$local_cfg" 2>/dev/null || true
++    print_success "Wrote site defaults to $local_cfg (tracked ai-agent.yaml left pristine)"
+ }
+ 
+ # Smart API key prompting based on profile requirements
+ prompt_required_api_keys() {
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        print_info "Non-interactive mode: skipping API key prompts (configure keys in .env or Admin UI)"
++        return 0
++    fi
+     echo ""
+     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+     echo "API Key Configuration (All Pipelines)"
+@@ -1319,7 +1414,15 @@ prompt_local_ai_setup() {
+     fi
+     
+     echo ""
+-    read -p "Set up local AI server now? [Y/n]: " setup_local
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        case "${AVA_LOCAL_AI_SETUP:-0}" in
++            1|y|Y|yes|YES|true|TRUE|on|ON) setup_local="y" ;;
++            *) setup_local="n" ;;
++        esac
++        print_info "Non-interactive mode: local AI server setup=${setup_local} (default off; no models downloaded; set AVA_LOCAL_AI_SETUP=1 to enable)"
++    else
++        read -p "Set up local AI server now? [Y/n]: " setup_local
++    fi
+     
+     if [[ "$setup_local" =~ ^[Yy]$|^$ ]]; then
+         LOCAL_AI_SETUP=1
+@@ -1356,7 +1459,12 @@ prompt_local_ai_setup() {
+         echo "  14) Arabic"
+         echo "  15) Turkish"
+         echo ""
+-        read -p "Enter choice [1-15, default=1]: " lang_choice
++        local lang_choice
++        if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++            lang_choice="${AVA_LOCAL_AI_LANGUAGE:-1}"
++        else
++            read -p "Enter choice [1-15, default=1]: " lang_choice
++        fi
+         
+         case "$lang_choice" in
+             2) LANG_CODE="es-ES"; LANG_NAME="Spanish" ;;
+@@ -1399,8 +1507,8 @@ prompt_local_ai_setup() {
+         print_info "💡 Tip: You can download additional models and voices later from"
+         print_info "   System → Models in the Admin UI."
+         
+-        # Enable local provider in YAML
+-        if command -v yq >/dev/null 2>&1; then
++        # Enable local provider in YAML (interactive mode; non-interactive uses local override)
++        if [ "${INSTALL_NONINTERACTIVE:-0}" != "1" ] && command -v yq >/dev/null 2>&1; then
+             yq -i '.providers.local.enabled = true' "config/ai-agent.yaml"
+             print_success "✓ Local provider enabled in configuration"
+         fi
+@@ -1430,8 +1538,8 @@ prompt_local_ai_setup() {
+             print_info "   until you complete the setup steps above."
+         fi
+         
+-        # Disable local provider in YAML if skipped
+-        if command -v yq >/dev/null 2>&1; then
++        # Disable local provider in YAML if skipped (interactive; non-interactive uses local override)
++        if [ "${INSTALL_NONINTERACTIVE:-0}" != "1" ] && command -v yq >/dev/null 2>&1; then
+             yq -i '.providers.local.enabled = false' "config/ai-agent.yaml"
+         fi
+     fi
+@@ -1751,7 +1859,18 @@ offer_cli_installation() {
+     echo "  • agent rca       - Post-call root cause analysis"
+     echo ""
+     
+-    read -p "Install agent CLI tool? [Y/n]: " install_cli
++    local install_cli
++    if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
++        if [ "${AVA_INSTALL_CLI:-0}" != "1" ]; then
++            print_info "Non-interactive mode: skipping agent CLI installation (set AVA_INSTALL_CLI=1 to enable)"
++            echo ""
++            print_manual_next_steps
++            return 0
++        fi
++        install_cli="y"
++    else
++        read -p "Install agent CLI tool? [Y/n]: " install_cli
++    fi
+     
+     if [[ "$install_cli" =~ ^[Nn]$ ]]; then
+         print_info "Skipping CLI installation"

@@ -2,8 +2,11 @@
 # VoIPiran AVA installer for Issabel.
 #
 # Clones/uses the fork checkout (branch voipiran), applies our overlay/patches,
-# runs upstream preflight, sets Issabel-specific .env values and starts the
-# Admin UI (upstream `install.sh --ui`).
+# runs upstream preflight, configures Asterisk ARI + .env for Issabel, then runs
+# the upstream installer fully non-interactively with cloud defaults and no
+# local/offline AI model downloads (Admin UI + AI engine are built and started).
+#
+# Fully non-interactive: no prompts, sensible defaults, safe to re-run.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +22,15 @@ INSTALL_DIR="$DEFAULT_DIR"
 SKIP_DOCKER=false
 PREPARE_ONLY=false
 SKIP_PREFLIGHT=false
+SKIP_ARI=false
+UI_ONLY=false
+INSTALL_BOT=false
+
+# Non-interactive installer defaults (override via flags or environment).
+export INSTALL_NONINTERACTIVE=1
+export AVA_DEFAULT_PIPELINE="${AVA_DEFAULT_PIPELINE:-openai_realtime}"
+export AVA_LOCAL_AI_SETUP="${AVA_LOCAL_AI_SETUP:-0}"
+export AVA_INSTALL_CLI="${AVA_INSTALL_CLI:-0}"
 
 log()  { printf '\n[voipiran-install] %s\n' "$*"; }
 info() { printf '  - %s\n' "$*"; }
@@ -29,19 +41,34 @@ usage() {
     cat <<'EOF'
 Usage: install-issabel.sh [OPTIONS]
 
-Install AVA (fork branch voipiran) on an Issabel host.
+Install AVA (fork branch voipiran) on an Issabel host, non-interactively.
+
+Defaults:
+  - Pipeline: openai_realtime (cloud provider; configure keys later in Admin UI)
+  - Local/offline AI models: NOT installed, local_ai_server NOT started
+  - Optional AVA Bot sidecar: NOT installed (AVA_BOT_ENABLED=false)
+  - Agent CLI download: skipped
+  - Asterisk ARI user/dialplan: configured via issabel-ari-setup.sh if needed
 
 Options:
   --dir DIR         Install directory (default: /opt/voipiran-ava)
   --repo URL        Git repository to clone (default: fork URL)
   --branch NAME     Branch to clone/checkout (default: voipiran)
+  --pipeline NAME   Default pipeline (default: openai_realtime; also deepgram,
+                    local_hybrid). local_hybrid needs --local-ai.
+  --local-ai        Opt in to local AI server setup + model download (OFF by default)
+  --bot             Opt in to optional AVA Bot sidecar (OFF by default)
+  --install-cli     Opt in to downloading the agent CLI tool (OFF by default)
+  --skip-ari        Do not run issabel-ari-setup.sh (manage ARI yourself)
+  --ui-only         Legacy flow: run upstream './install.sh --ui' (Admin UI only)
   --prepare-only    Clone, apply customizations, preflight and configure .env,
-                    but do not build/start Admin UI
+                    but do not build/start containers
   --skip-docker     Do not let preflight install Docker; require Docker already working
   --skip-preflight  Skip upstream preflight.sh --apply-fixes entirely
   -h, --help        Show this help
 
-Environment overrides: AVA_REPO_URL, AVA_BRANCH, AVA_DIR.
+Environment overrides: AVA_REPO_URL, AVA_BRANCH, AVA_DIR, AVA_DEFAULT_PIPELINE,
+AVA_LOCAL_AI_SETUP, AVA_LOCAL_AI_LANGUAGE, AVA_INSTALL_CLI.
 Must be run as root (sudo).
 EOF
 }
@@ -54,6 +81,13 @@ while [ "$#" -gt 0 ]; do
         --repo=*) REPO_URL="${1#*=}"; shift ;;
         --branch) [ "$#" -ge 2 ] || die "--branch requires a name"; BRANCH="$2"; shift 2 ;;
         --branch=*) BRANCH="${1#*=}"; shift ;;
+        --pipeline) [ "$#" -ge 2 ] || die "--pipeline requires a name"; AVA_DEFAULT_PIPELINE="$2"; shift 2 ;;
+        --pipeline=*) AVA_DEFAULT_PIPELINE="${1#*=}"; shift ;;
+        --local-ai) AVA_LOCAL_AI_SETUP=1; shift ;;
+        --bot) INSTALL_BOT=true; shift ;;
+        --install-cli) AVA_INSTALL_CLI=1; shift ;;
+        --skip-ari) SKIP_ARI=true; shift ;;
+        --ui-only) UI_ONLY=true; shift ;;
         --prepare-only) PREPARE_ONLY=true; shift ;;
         --skip-docker) SKIP_DOCKER=true; shift ;;
         --skip-preflight) SKIP_PREFLIGHT=true; shift ;;
@@ -61,6 +95,7 @@ while [ "$#" -gt 0 ]; do
         *) die "unknown option: $1 (use --help)" ;;
     esac
 done
+export AVA_DEFAULT_PIPELINE AVA_LOCAL_AI_SETUP AVA_INSTALL_CLI
 
 # ---------------------------------------------------------------------------
 # 0. Preconditions and host detection
@@ -110,7 +145,7 @@ fi
 for bin in git curl openssl python3; do
     command -v "$bin" >/dev/null 2>&1 || die "required command not found: $bin"
 done
-python3 - <<'PY' || die "python3 is too old or missing sqlite3 (need >= 3.6 with sqlite3)"
+python3 - <<'PY' || die "python3 is too old or missing sqlite3 (need >=3.6 with sqlite3)"
 import sys, sqlite3
 sys.exit(0 if sys.version_info >= (3, 6) else 1)
 PY
@@ -143,6 +178,9 @@ else
 fi
 
 cd "$INSTALL_DIR"
+# preflight chowns the checkout to container UID 1000; root must still be able
+# to run git safely here (and in update-server.sh) after that.
+git config --global --add safe.directory "$INSTALL_DIR" 2>/dev/null || true
 current_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 if [ "$current_branch" != "$BRANCH" ]; then
     warn "checkout is on branch '$current_branch' (expected '$BRANCH'); attempt checkout"
@@ -168,8 +206,9 @@ if [ "$SKIP_PREFLIGHT" = false ]; then
         docker info >/dev/null 2>&1 || die "--skip-docker given but docker daemon is not running"
     fi
     log "Running upstream preflight --apply-fixes --force (may install Docker on first run)"
+    # stdin from /dev/null so preflight never waits on its interactive fallback.
     set +e
-    bash ./preflight.sh --apply-fixes --force
+    bash ./preflight.sh --apply-fixes --force </dev/null
     pf_rc=$?
     set -e
     if [ "$pf_rc" -ne 0 ]; then
@@ -183,8 +222,14 @@ if [ "$SKIP_PREFLIGHT" = false ] || [ "$SKIP_DOCKER" = false ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Issabel-specific .env values
+# 4. Issabel-specific .env values (non-interactive, idempotent)
 # ---------------------------------------------------------------------------
+get_env() {
+    local file="$1" key="$2"
+    [ -f "$file" ] || { printf ''; return 0; }
+    grep -E "^[[:space:]]*${key}=" "$file" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\r'
+}
+
 upsert_env() {
     local file="$1" key="$2" value="$3"
     touch "$file"
@@ -193,17 +238,31 @@ upsert_env() {
     else
         printf '%s=%s\n' "$key" "$value" >> "$file"
     fi
+    rm -f "${file}.bak" 2>/dev/null || true
+}
+
+default_env() {
+    local file="$1" key="$2" value="$3" current
+    current="$(get_env "$file" "$key")"
+    if [ -z "$current" ]; then
+        upsert_env "$file" "$key" "$value"
+    fi
 }
 
 if [ ! -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/.env.example" ]; then
     cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
-    chmod 600 "$INSTALL_DIR/.env"
+    chmod 640 "$INSTALL_DIR/.env"
     info "created .env from .env.example (preflight skipped or did not create it)"
 fi
 
 if [ -f "$INSTALL_DIR/.env" ]; then
     log "Updating Issabel-specific values in .env"
+    default_env "$INSTALL_DIR/.env" COMPOSE_PROJECT_NAME "asterisk-ai-voice-agent"
     upsert_env "$INSTALL_DIR/.env" HOST_PROJECT_ROOT "$INSTALL_DIR"
+    default_env "$INSTALL_DIR/.env" ASTERISK_HOST "127.0.0.1"
+    default_env "$INSTALL_DIR/.env" ASTERISK_ARI_PORT "8088"
+    default_env "$INSTALL_DIR/.env" ASTERISK_ARI_SCHEME "http"
+    default_env "$INSTALL_DIR/.env" ASTERISK_ARI_SSL_VERIFY "true"
     if id asterisk >/dev/null 2>&1; then
         upsert_env "$INSTALL_DIR/.env" ASTERISK_UID "$(id -u asterisk)"
         upsert_env "$INSTALL_DIR/.env" ASTERISK_GID "$(id -g asterisk)"
@@ -215,28 +274,104 @@ if [ -f "$INSTALL_DIR/.env" ]; then
         docker_gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)"
         [ -n "$docker_gid" ] && upsert_env "$INSTALL_DIR/.env" DOCKER_GID "$docker_gid"
     fi
+    # Optional bot is OFF by default for Issabel installs (saves disk/build time).
+    if [ "$INSTALL_BOT" = true ]; then
+        upsert_env "$INSTALL_DIR/.env" AVA_BOT_ENABLED "true"
+    else
+        default_env "$INSTALL_DIR/.env" AVA_BOT_ENABLED "false"
+    fi
+    # Ensure Admin UI JWT secret exists even when preflight is skipped.
+    if [ -z "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" ] \
+        || [ "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" = "change-me-please" ] \
+        || [ "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" = "changeme" ]; then
+        jwt_secret="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
+        upsert_env "$INSTALL_DIR/.env" JWT_SECRET "$jwt_secret"
+        info "generated JWT_SECRET"
+    fi
 else
     warn ".env is missing and .env.example not found; upstream install will create defaults."
 fi
 
+# ---------------------------------------------------------------------------
+# 5. Asterisk ARI user + dialplan (idempotent, backed up by helper)
+# ---------------------------------------------------------------------------
+if [ "$SKIP_ARI" = false ]; then
+    ari_user="$(get_env "$INSTALL_DIR/.env" ASTERISK_ARI_USERNAME)"
+    ari_pass="$(get_env "$INSTALL_DIR/.env" ASTERISK_ARI_PASSWORD)"
+    if [ -n "$ari_user" ] && [ -n "$ari_pass" ] && [ "$ari_pass" != "asterisk" ] \
+        && [ -f /etc/asterisk/ari.conf ] && grep -qE "^[[:space:]]*\[${ari_user}\][[:space:]]*$" /etc/asterisk/ari.conf; then
+        log "Asterisk ARI already configured for user '$ari_user' (leaving credentials unchanged)"
+    else
+        log "Configuring Asterisk ARI user + dialplan (issabel-ari-setup.sh --apply)"
+        if bash "$CUSTOM_DIR/install/issabel-ari-setup.sh" --apply --user ava --env-file "$INSTALL_DIR/.env"; then
+            info "ARI configured and Asterisk reloaded"
+        else
+            warn "ARI setup failed; configure ARI manually (see voipiran/install/issabel-ari-setup.sh)"
+        fi
+    fi
+fi
+
+# Align .env ownership for the Admin UI container (runs as UID 1000).
+if [ -f "$INSTALL_DIR/.env" ]; then
+    chown "1000:$(id -g)" "$INSTALL_DIR/.env" 2>/dev/null || true
+    chmod 640 "$INSTALL_DIR/.env" 2>/dev/null || true
+fi
+
 if [ "$PREPARE_ONLY" = true ]; then
     log "Prepare-only complete: $INSTALL_DIR"
-    echo "Next: cd $INSTALL_DIR && ./install.sh --ui"
+    echo "Next (non-interactive full install): bash $INSTALL_DIR/voipiran/install/install-issabel.sh"
     exit 0
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Build and start Admin UI (upstream bootstrap; Setup Wizard completes config)
+# 6. Build and start services (non-interactive; no prompts, no local models)
 # ---------------------------------------------------------------------------
-log "Starting Admin UI via upstream install.sh --ui (builds Docker image; can take several minutes)"
-bash ./install.sh --ui
+if [ "$UI_ONLY" = true ]; then
+    log "Starting Admin UI only via upstream install.sh --ui"
+    set +e
+    bash ./install.sh --ui </dev/null
+    rc=$?
+    set -e
+else
+    log "Running upstream install.sh non-interactively (pipeline: $AVA_DEFAULT_PIPELINE, local AI: $AVA_LOCAL_AI_SETUP)"
+    info "First build can take 10-20 minutes; no prompts will be asked."
+    set +e
+    INSTALL_NONINTERACTIVE=1 AVA_DEFAULT_PIPELINE="$AVA_DEFAULT_PIPELINE" \
+        AVA_LOCAL_AI_SETUP="$AVA_LOCAL_AI_SETUP" AVA_INSTALL_CLI="$AVA_INSTALL_CLI" \
+        bash ./install.sh </dev/null
+    rc=$?
+    set -e
+fi
+if [ "$rc" -ne 0 ]; then
+    warn "upstream install.sh exited with code $rc"
+fi
+
+# Re-align .env ownership in case install.sh rewrote it as root.
+if [ -f "$INSTALL_DIR/.env" ]; then
+    chown "1000:$(id -g)" "$INSTALL_DIR/.env" 2>/dev/null || true
+    chmod 640 "$INSTALL_DIR/.env" 2>/dev/null || true
+fi
 
 # ---------------------------------------------------------------------------
-# 6. Summary
+# 7. Verification summary
 # ---------------------------------------------------------------------------
+log "Verification"
+docker compose -p "${COMPOSE_PROJECT_NAME:-asterisk-ai-voice-agent}" ps 2>/dev/null || docker ps --format 'table {{.Names}}\t{{.Status}}' || true
+for port in 3003 15000; do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/health" 2>/dev/null || true)"
+    echo "  Health :${port} -> HTTP ${code:-000}"
+done
+if [ -f "$INSTALL_DIR/config/ai-agent.local.yaml" ]; then
+    echo "  Site config: $INSTALL_DIR/config/ai-agent.local.yaml"
+fi
+if [ -f "$INSTALL_DIR/config/.first-run-password" ]; then
+    echo "  One-time password file: $INSTALL_DIR/config/.first-run-password"
+else
+    echo "  One-time password: cd $INSTALL_DIR && docker logs admin_ui 2>&1 | grep -i password"
+fi
+
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-LOGIN_PASSWORD_CMD="cd $INSTALL_DIR && docker logs admin_ui 2>&1 | grep -i password"
-log "Issabel installation bootstrap finished"
+log "Issabel installation finished (exit code $rc)"
 echo "  Install directory : $INSTALL_DIR"
 echo "  Branch / revision : $BRANCH @ $(git rev-parse --short HEAD)"
 if [ -n "$SERVER_IP" ]; then
@@ -244,14 +379,15 @@ if [ -n "$SERVER_IP" ]; then
 else
     echo "  Admin UI          : http://<server-ip>:3003"
 fi
-echo "  One-time password : $LOGIN_PASSWORD_CMD"
-echo "                      (also in $INSTALL_DIR/config/.first-run-password)"
+echo "  Default pipeline  : ${AVA_DEFAULT_PIPELINE} (local AI: ${AVA_LOCAL_AI_SETUP}, no offline models downloaded)"
 echo ""
 echo "Next steps:"
 echo "  1. Open Admin UI, sign in as 'admin' with the one-time password, change it."
-echo "  2. Complete the Setup Wizard (provider/API key, ARI, transport)."
-echo "  3. If ARI is not configured on Issabel yet:"
-echo "       sudo bash $INSTALL_DIR/voipiran/install/issabel-ari-setup.sh          # dry-run preview"
-echo "       sudo bash $INSTALL_DIR/voipiran/install/issabel-ari-setup.sh --apply  # apply + reload"
+echo "  2. In the Admin UI configure provider API keys and Settings (Asterisk ARI already"
+echo "     configured on Issabel when ARI user was created; verify ARI credentials/transport)."
+echo "  3. Route calls to the 'from-ai-agent' dialplan context (or create a Custom Destination)."
 echo "  4. Restrict port 3003 to trusted admin access (firewall/VPN/reverse proxy)."
-echo "  5. Record the result in $INSTALL_DIR/voipiran/docs/deployment-log.md"
+echo "  5. Later updates: bash $INSTALL_DIR/voipiran/scripts/update-server.sh --yes"
+echo "  6. Do NOT use the Admin UI Updates page (it drops overlay/patches)."
+echo "  7. Record the result in $INSTALL_DIR/voipiran/docs/deployment-log.md"
+exit "$rc"

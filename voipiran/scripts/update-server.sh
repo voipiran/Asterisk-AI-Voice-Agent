@@ -4,6 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+# preflight may chown the checkout to container UID 1000; keep root git usable.
+git config --global --add safe.directory "$ROOT" 2>/dev/null || true
 
 BRANCH="voipiran"
 REMOTE="origin"
