@@ -4,6 +4,35 @@ Record every install, update and significant investigation here (newest
 entries at the top). Include host, OS, branch/commit, commands, results and
 redacted evidence. Never include passwords, API keys or caller data.
 
+## 2026-12-30 - Admin password shared with Connect panel (no one-time password)
+
+- Added patch `0003-admin-ui-bcrypt-shared-admin-password.patch`: `admin_ui`
+  `auth.py` now accepts `bcrypt` hashes (verified passlib 1.9.6 + bcrypt 5.1.0
+  accepts Laravel `$2y$` hashes) and skips one-time password rotation when the
+  admin entry has `password_source: voipiran_panel`.
+- Added `voipiran/install/sync-admin-password.sh`: reads `mysqlrootpwd` from
+  `/etc/issabel.conf`, copies `voipiran.users.password` for `user_name='admin'`
+  into `config/users.json` (mode 600, owner preserved), sets
+  `must_change_password: false`, removes `.first-run-password`, and validates
+  the hash is 60-char bcrypt. Never prints the hash.
+- `install-issabel.sh` runs the sync automatically before building/starting
+  services; if the Connect panel DB/hash is missing it warns and falls back to
+  AVA's one-time password. Updated upstream install messages to describe the
+  shared password.
+- Deployed on the test host at `0883c956`: ran the sync helper (hash matches
+  `voipiran.users`), rebuilt `admin_ui` (rebuild-ava), no one-time password in
+  container logs, `.first-run-password` absent.
+- Verified bcrypt login end-to-end on the rebuilt container with a temporary
+  synthetic user (correct password -> HTTP 200, token_type bearer,
+  `must_change_password: false`; wrong password -> HTTP 401), then restored
+  `config/users.json` (admin hash still matches panel DB, mode 600).
+- Fixed `update-server.sh` rebuild detection: hashes were absolute paths so
+  paths never matched `admin_ui/*`; now relative. Server updated to `ecbe0189`
+  via `update-server.sh` with no unnecessary rebuild and health still 200.
+- Note: changing the password only in AVA does not update the Connect panel;
+  changing the panel admin password requires re-running
+  `bash voipiran/install/sync-admin-password.sh` on the host.
+
 ## 2026-12-30 - First successful install on Issabel 5 test host
 
 Target: test Issabel host `192.168.2.101` (Rocky Linux 8.10, x86_64, 2 vCPU,

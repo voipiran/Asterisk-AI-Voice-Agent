@@ -178,9 +178,11 @@ id asterisk
 ## Current status
 
 - Installed successfully and verified on the Issabel 5 test host
-  (`192.168.2.101`) on 2026-12-30 at commit `c1ead0ef`: `admin_ui` (:3003) and
-  `ai_engine` (:15000) healthy, ARI connected, `from-ai-agent` dialplan added,
-  no local AI/Bot containers. See `docs/deployment-log.md`.
+  (`192.168.2.101`) on 2026-12-30: `admin_ui` (:3003) and `ai_engine` (:15000)
+  healthy, ARI connected, `from-ai-agent` dialplan added, no local AI/Bot
+  containers. Admin UI login uses the Connect panel admin password (bcrypt hash
+  synced from `voipiran.users`, no one-time password; patch `0003`). See
+  `docs/deployment-log.md`.
 - Remaining on-host setup: Admin UI first login/provider API key, routing a test
   call to `from-ai-agent`, and restricting port 3003 (firewalld was off).
 - Next development step: first web customization via `overlay/` (e.g. Persian
