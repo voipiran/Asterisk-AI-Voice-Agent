@@ -1,5 +1,5 @@
 diff --git a/install.sh b/install.sh
-index dbe182c0..996915a1 100755
+index dbe182c0..15e16ff5 100755
 --- a/install.sh
 +++ b/install.sh
 @@ -46,6 +46,11 @@ prepare_host_network() {
@@ -218,6 +218,19 @@ index dbe182c0..996915a1 100755
              yq -i '.providers.local.enabled = false' "config/ai-agent.yaml"
          fi
      fi
+@@ -1601,9 +1711,9 @@ start_services() {
+             echo "Admin UI access:"
+             echo "  http://localhost:3003"
+         fi
+-        echo "Login: a one-time admin password is printed to the admin_ui logs on first start."
+-        echo "  Retrieve it: $COMPOSE logs admin_ui | grep -i password"
+-        echo "  You'll be required to change it at first login (admin/admin no longer works)."
++        echo "Login: use the 'admin' account password (same as the Connect panel admin when synced)."
++        echo "  If a one-time password was generated: $COMPOSE logs admin_ui | grep -i password"
++        echo "  A one-time password must be changed at first login (admin/admin no longer works)."
+         echo ""
+         
+         if [ "${LOCAL_AI_SETUP:-0}" -eq 1 ]; then
 @@ -1751,7 +1861,18 @@ offer_cli_installation() {
      echo "  • agent rca       - Post-call root cause analysis"
      echo ""
@@ -238,3 +251,26 @@ index dbe182c0..996915a1 100755
      
      if [[ "$install_cli" =~ ^[Nn]$ ]]; then
          print_info "Skipping CLI installation"
+@@ -1871,11 +1992,11 @@ print_final_summary() {
+     echo "║  Admin UI binds to 0.0.0.0:3003 by default (accessible on network).       ║"
+     echo "║                                                                           ║"
+     echo "║  REQUIRED ACTIONS:                                                        ║"
+-    echo "║    1. Get the one-time admin password from the admin_ui logs:             ║"
++    echo "║    1. Sign in as 'admin' with the Connect panel admin password:           ║"
+     echo "║    2. Restrict port 3003 via firewall, VPN, or reverse proxy              ║"
+     echo "╚═══════════════════════════════════════════════════════════════════════════╝"
+     echo "       $COMPOSE logs admin_ui | grep -i password"
+-    echo "       (or, as root, read config/.first-run-password)"
++    echo "       (or, if generated, read config/.first-run-password)"
+     echo ""
+     print_info "🔍 Next steps:"
+     print_info "  1. Access Admin UI: http://<server-ip>:3003"
+@@ -1937,7 +2058,7 @@ bootstrap_ui() {
+         *) print_warning "Could not check Knowledge file import. Open Knowledge to check again or choose New note to paste text." ;;
+     esac
+     print_success "Admin UI is healthy. Open http://<server-ip>:${ui_port:-3003}"
+-    print_info "Retrieve the one-time password: $COMPOSE logs admin_ui | grep -i password"
++    print_info "Admin login uses the Connect panel admin password (fallback: $COMPOSE logs admin_ui | grep -i password)"
+     print_info "Complete the Setup Wizard, then start the AI Engine and selected Local AI components. Restrict port 3003 to trusted access."
+ }
+ 
