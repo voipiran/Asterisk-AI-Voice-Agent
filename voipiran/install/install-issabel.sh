@@ -234,11 +234,17 @@ if [ "$SKIP_PREFLIGHT" = false ] || [ "$SKIP_DOCKER" = false ]; then
 fi
 
 log "Checking Docker Compose/Buildx compatibility for AVA builds"
+tools_before="$(docker compose version 2>/dev/null || true; docker buildx version 2>/dev/null || true)"
 if ! bash "$CUSTOM_DIR/install/ensure-docker-build-tools.sh"; then
     die "Docker Compose/Buildx upgrade failed; install compatible plugins and re-run"
 fi
+tools_after="$(docker compose version 2>/dev/null || true; docker buildx version 2>/dev/null || true)"
+tools_changed=false
+if [ "$tools_before" != "$tools_after" ]; then
+    tools_changed=true
+fi
 
-if [ "$SKIP_PREFLIGHT" = false ] && [ "${pf_rc:-0}" -ne 0 ]; then
+if [ "$SKIP_PREFLIGHT" = false ] && { [ "${pf_rc:-0}" -eq 2 ] || [ "$tools_changed" = true ]; }; then
     log "Re-running upstream preflight after Docker build tooling check"
     set +e
     bash ./preflight.sh --apply-fixes --force </dev/null
@@ -259,14 +265,27 @@ get_env() {
 }
 
 upsert_env() {
-    local file="$1" key="$2" value="$3"
+    local file="$1" key="$2" value="$3" tmp
     touch "$file"
-    if grep -qE "^[#[:space:]]*${key}=" "$file"; then
-        sed -i "s|^[#[:space:]]*${key}=.*|${key}=${value}|" "$file"
+    tmp="$(mktemp "${file}.XXXXXX")"
+    if grep -qE "^${key}=" "$file"; then
+        # Replace the first active line and drop duplicate active entries.
+        awk -v k="$key" -v v="$value" '
+            $0 ~ "^" k "=" { if (!done) print k "=" v; done = 1; next }
+            { print }
+        ' "$file" > "$tmp"
+    elif grep -qE "^[[:space:]]*#[[:space:]]*${key}=" "$file"; then
+        awk -v k="$key" -v v="$value" '
+            !done && $0 ~ "^[[:space:]]*#[[:space:]]*" k "=" { print k "=" v; done = 1; next }
+            { print }
+        ' "$file" > "$tmp"
     else
-        printf '%s=%s\n' "$key" "$value" >> "$file"
+        cp "$file" "$tmp"
+        printf '%s=%s\n' "$key" "$value" >> "$tmp"
     fi
-    rm -f "${file}.bak" 2>/dev/null || true
+    # Write in place so existing .env ownership/permissions are preserved.
+    cat "$tmp" > "$file"
+    rm -f "$tmp"
 }
 
 default_env() {
