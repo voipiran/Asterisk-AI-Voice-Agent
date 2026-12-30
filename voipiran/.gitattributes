@@ -1,0 +1,3 @@
+# Keep VoIPiran custom scripts LF even on Windows checkouts.
+*.sh text eol=lf
+*.patch text eol=lf

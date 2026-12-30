@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Server update: pull origin/voipiran, re-apply customizations, rebuild/recreate.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+BRANCH="voipiran"
+REMOTE="origin"
+YES=false
+NO_RESTART=false
+
+usage() {
+    cat <<'EOF'
+Usage: update-server.sh [OPTIONS]
+
+Run as root on the deployed checkout (branch 'voipiran'):
+  1. revert applied overlay/patches
+  2. git fetch and fast-forward from origin/voipiran
+  3. re-apply overlay/patches
+  4. build/recreate affected AVA services
+
+Options:
+  --yes         Do not ask for confirmation before recreating containers
+  --no-restart  Stop after re-applying customizations (no docker build/restart)
+  --remote NAME Remote name to pull from (default: origin)
+  -h, --help    Show help
+
+Do not use the in-app Updates page on this deployment; it does not know about
+the overlay/patches. This script is the supported update path.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --yes) YES=true; shift ;;
+        --no-restart) NO_RESTART=true; shift ;;
+        --remote) [ "$#" -ge 2 ] || { echo "ERROR: --remote requires a name" >&2; exit 2; }; REMOTE="$2"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+log() { printf '[update-server] %s\n' "$*"; }
+die() { printf '[update-server] ERROR: %s\n' "$*" >&2; exit 1; }
+
+branch="$(git rev-parse --abbrev-ref HEAD)"
+[ "$branch" = "$BRANCH" ] || die "expected branch '$BRANCH' (current: $branch)"
+
+if [ -d "$ROOT/.voipiran-state" ]; then
+    log "reverting applied customizations"
+    bash "$ROOT/voipiran/scripts/apply-custom.sh" --target "$ROOT" --revert
+fi
+
+if [ -n "$(git status --porcelain)" ]; then
+    die "working tree is not clean; commit/stash changes first"
+fi
+
+old_head="$(git rev-parse HEAD)"
+log "fetching $REMOTE"
+git fetch "$REMOTE" --tags --prune
+
+if git rev-parse --verify --quiet "refs/remotes/$REMOTE/$BRANCH" >/dev/null; then
+    target_ref="$REMOTE/$BRANCH"
+else
+    die "remote branch $REMOTE/$BRANCH not found"
+fi
+
+log "fast-forwarding to $target_ref"
+git merge --ff-only "$target_ref"
+
+if [ "$old_head" = "$(git rev-parse HEAD)" ]; then
+    log "code is already up to date"
+else
+    log "updated $(git rev-parse --short "$old_head") -> $(git rev-parse --short HEAD)"
+fi
+
+log "applying customizations"
+bash "$ROOT/voipiran/scripts/apply-custom.sh" --target "$ROOT"
+
+# Collect changed paths from the source update and the custom manifest.
+tmp_paths="$(mktemp)"
+trap 'rm -f "$tmp_paths"' EXIT
+{
+    git diff --name-only "$old_head" HEAD
+    [ -f "$ROOT/.voipiran-state/modified.txt" ] && cat "$ROOT/.voipiran-state/modified.txt"
+    [ -f "$ROOT/.voipiran-state/added.txt" ] && cat "$ROOT/.voipiran-state/added.txt"
+} | LC_ALL=C sort -u > "$tmp_paths"
+
+needs_build_ui=false
+needs_build_engine=false
+needs_ui_or_engine=false
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+        admin_ui/*|docker-compose*.yml|scripts/compose-build.sh|cli/internal/buildpolicy/compose-build.sh)
+            needs_build_ui=true
+            needs_ui_or_engine=true
+            ;;
+        Dockerfile|requirements.txt|main.py|src/*)
+            needs_build_engine=true
+            needs_ui_or_engine=true
+            ;;
+        *)
+            ;;
+    esac
+done < "$tmp_paths"
+
+if [ "$NO_RESTART" = true ]; then
+    log "skipping build/restart (--no-restart)"
+    exit 0
+fi
+
+if [ "$needs_ui_or_engine" = false ]; then
+    log "no service-affecting changes detected; nothing to rebuild"
+    exit 0
+fi
+
+if [ "$YES" = false ] && [ -t 0 ]; then
+    printf 'Build/recreate affected services now? [y/N] '
+    read -r answer
+    case "$answer" in
+        y|Y|yes|YES) ;;
+        *) log "skipped; run voipiran/scripts/rebuild-ava.sh manually when ready"; exit 0 ;;
+    esac
+fi
+
+if [ "$needs_build_ui" = false ] && [ "$needs_build_engine" = false ]; then
+    log "only runtime files changed; recreating containers"
+    bash "$ROOT/voipiran/scripts/rebuild-ava.sh" --no-build admin_ui ai_engine
+    exit 0
+fi
+
+services=()
+[ "$needs_build_ui" = true ] && services+=(admin_ui)
+[ "$needs_build_engine" = true ] && services+=(ai_engine)
+log "rebuilding: ${services[*]}"
+bash "$ROOT/voipiran/scripts/rebuild-ava.sh" "${services[@]}"
+
+# Runtime-mounted source/config changes still need container recreation.
+if [ "$needs_build_ui" = false ] && [ "$needs_build_engine" = false ]; then
+    bash "$ROOT/voipiran/scripts/rebuild-ava.sh" --no-build admin_ui ai_engine
+elif [ "$needs_build_ui" = false ]; then
+    bash "$ROOT/voipiran/scripts/rebuild-ava.sh" --no-build admin_ui
+elif [ "$needs_build_engine" = false ]; then
+    bash "$ROOT/voipiran/scripts/rebuild-ava.sh" --no-build ai_engine
+fi
+log "update complete"

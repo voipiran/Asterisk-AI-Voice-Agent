@@ -1,0 +1,6 @@
+# Local apply/revert state (created inside the target checkout).
+.state/
+# Local deployment notes that may hold private host details.
+docs/local-*.md
+# Local test output.
+tmp/

@@ -1,0 +1,15 @@
+# config/ai-agent.local.yaml - site overrides (EXAMPLE)
+#
+# Upstream deep-merges config/ai-agent.local.yaml over config/ai-agent.yaml at
+# runtime. The real file is git-ignored and lives only on the server. Prefer
+# changing agents/prompts/tools in the Admin UI (stored in data/operator SQLite)
+# or editing this file instead of modifying upstream YAML files.
+#
+# Example:
+# default_provider: openai_realtime
+# providers:
+#   openai_realtime:
+#     enabled: true
+# context:
+#   greeting: "سلام، به مرکز تماس خوش آمدید."
+#   ai_role: "دستیار تلفنی فارسی‌زبان"
