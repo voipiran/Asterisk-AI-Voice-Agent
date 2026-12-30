@@ -2,9 +2,10 @@
 # VoIPiran AVA installer for Issabel.
 #
 # Clones/uses the fork checkout (branch voipiran), applies our overlay/patches,
-# runs upstream preflight, configures Asterisk ARI + .env for Issabel, then runs
-# the upstream installer fully non-interactively with cloud defaults and no
-# local/offline AI model downloads (Admin UI + AI engine are built and started).
+# runs upstream preflight, ensures compatible Docker Compose/Buildx plugins,
+# configures Asterisk ARI + .env for Issabel, then runs the upstream installer
+# fully non-interactively with cloud defaults and no local/offline AI model
+# downloads (Admin UI + AI engine are built and started).
 #
 # Fully non-interactive: no prompts, sensible defaults, safe to re-run.
 set -euo pipefail
@@ -49,6 +50,8 @@ Defaults:
   - Optional AVA Bot sidecar: NOT installed (AVA_BOT_ENABLED=false)
   - Agent CLI download: skipped
   - Asterisk ARI user/dialplan: configured via issabel-ari-setup.sh if needed
+  - Docker Compose/Buildx: upgraded under /usr/local/lib/docker/cli-plugins if
+    the distro versions are too old for upstream preflight/build policy
 
 Options:
   --dir DIR         Install directory (default: /opt/voipiran-ava)
@@ -68,7 +71,8 @@ Options:
   -h, --help        Show this help
 
 Environment overrides: AVA_REPO_URL, AVA_BRANCH, AVA_DIR, AVA_DEFAULT_PIPELINE,
-AVA_LOCAL_AI_SETUP, AVA_LOCAL_AI_LANGUAGE, AVA_INSTALL_CLI.
+AVA_LOCAL_AI_SETUP, AVA_LOCAL_AI_LANGUAGE, AVA_INSTALL_CLI, AVA_COMPOSE_VERSION,
+AVA_BUILDX_VERSION.
 Must be run as root (sudo).
 EOF
 }
@@ -96,6 +100,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 export AVA_DEFAULT_PIPELINE AVA_LOCAL_AI_SETUP AVA_INSTALL_CLI
+
+case "$AVA_DEFAULT_PIPELINE" in
+    local_hybrid|local|3)
+        if [ "$AVA_LOCAL_AI_SETUP" != "1" ]; then
+            warn "pipeline '$AVA_DEFAULT_PIPELINE' requires local AI server; add --local-ai (offline models will be downloaded)"
+        fi
+        ;;
+esac
 
 # ---------------------------------------------------------------------------
 # 0. Preconditions and host detection
@@ -198,7 +210,7 @@ log "Applying VoIPiran customizations"
 bash "$CUSTOM_DIR/scripts/apply-custom.sh" --target "$INSTALL_DIR"
 
 # ---------------------------------------------------------------------------
-# 3. Docker + upstream preflight
+# 3. Docker + upstream preflight + build tool compatibility
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PREFLIGHT" = false ]; then
     if [ "$SKIP_DOCKER" = true ]; then
@@ -212,7 +224,7 @@ if [ "$SKIP_PREFLIGHT" = false ]; then
     pf_rc=$?
     set -e
     if [ "$pf_rc" -ne 0 ]; then
-        warn "preflight exited with code $pf_rc (warnings or unresolved items remain; see output above)"
+        warn "preflight exited with code $pf_rc (will resolve Docker build tools and re-check)"
     fi
 fi
 
@@ -221,13 +233,29 @@ if [ "$SKIP_PREFLIGHT" = false ] || [ "$SKIP_DOCKER" = false ]; then
     docker info >/dev/null 2>&1 || die "Docker daemon is not running (systemctl start docker) and re-run."
 fi
 
+log "Checking Docker Compose/Buildx compatibility for AVA builds"
+if ! bash "$CUSTOM_DIR/install/ensure-docker-build-tools.sh"; then
+    die "Docker Compose/Buildx upgrade failed; install compatible plugins and re-run"
+fi
+
+if [ "$SKIP_PREFLIGHT" = false ] && [ "${pf_rc:-0}" -ne 0 ]; then
+    log "Re-running upstream preflight after Docker build tooling check"
+    set +e
+    bash ./preflight.sh --apply-fixes --force </dev/null
+    pf_rc=$?
+    set -e
+    if [ "$pf_rc" -ne 0 ]; then
+        warn "preflight exited with code $pf_rc (warnings or unresolved items remain; see output above)"
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # 4. Issabel-specific .env values (non-interactive, idempotent)
 # ---------------------------------------------------------------------------
 get_env() {
     local file="$1" key="$2"
     [ -f "$file" ] || { printf ''; return 0; }
-    grep -E "^[[:space:]]*${key}=" "$file" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\r'
+    grep -E "^[[:space:]]*${key}=" "$file" 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\r' || true
 }
 
 upsert_env() {
@@ -281,9 +309,8 @@ if [ -f "$INSTALL_DIR/.env" ]; then
         default_env "$INSTALL_DIR/.env" AVA_BOT_ENABLED "false"
     fi
     # Ensure Admin UI JWT secret exists even when preflight is skipped.
-    if [ -z "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" ] \
-        || [ "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" = "change-me-please" ] \
-        || [ "$(get_env "$INSTALL_DIR/.env" JWT_SECRET)" = "changeme" ]; then
+    jwt_current="$(get_env "$INSTALL_DIR/.env" JWT_SECRET)"
+    if [ -z "$jwt_current" ] || [ "$jwt_current" = "change-me-please" ] || [ "$jwt_current" = "changeme" ]; then
         jwt_secret="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
         upsert_env "$INSTALL_DIR/.env" JWT_SECRET "$jwt_secret"
         info "generated JWT_SECRET"

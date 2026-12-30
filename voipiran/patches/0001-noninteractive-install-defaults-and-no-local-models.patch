@@ -1,5 +1,5 @@
 diff --git a/install.sh b/install.sh
-index dbe182c0..9044e016 100755
+index dbe182c0..996915a1 100755
 --- a/install.sh
 +++ b/install.sh
 @@ -46,6 +46,11 @@ prepare_host_network() {
@@ -87,7 +87,7 @@ index dbe182c0..9044e016 100755
          cp "$CFG_DST" "${CFG_DST}.backup.$(date +%s)"
          print_info "Backed up existing config to ${CFG_DST}.backup.*"
      fi
-@@ -1170,17 +1214,68 @@ select_config_template() {
+@@ -1170,17 +1214,70 @@ select_config_template() {
      # Smart API key prompting based on profile needs
      prompt_required_api_keys
      
@@ -150,6 +150,8 @@ index dbe182c0..9044e016 100755
 +            echo "  prompt: \"${r_esc}\""
 +        fi
 +    } > "$local_cfg"
++    # Admin UI runs as UID 1000 and must be able to edit its site config.
++    chown "1000:$(id -g)" "$local_cfg" 2>/dev/null || true
 +    chmod 640 "$local_cfg" 2>/dev/null || true
 +    print_success "Wrote site defaults to $local_cfg (tracked ai-agent.yaml left pristine)"
  }
@@ -163,7 +165,7 @@ index dbe182c0..9044e016 100755
      echo ""
      echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
      echo "API Key Configuration (All Pipelines)"
-@@ -1319,7 +1414,15 @@ prompt_local_ai_setup() {
+@@ -1319,7 +1416,15 @@ prompt_local_ai_setup() {
      fi
      
      echo ""
@@ -180,7 +182,7 @@ index dbe182c0..9044e016 100755
      
      if [[ "$setup_local" =~ ^[Yy]$|^$ ]]; then
          LOCAL_AI_SETUP=1
-@@ -1356,7 +1459,12 @@ prompt_local_ai_setup() {
+@@ -1356,7 +1461,12 @@ prompt_local_ai_setup() {
          echo "  14) Arabic"
          echo "  15) Turkish"
          echo ""
@@ -194,7 +196,7 @@ index dbe182c0..9044e016 100755
          
          case "$lang_choice" in
              2) LANG_CODE="es-ES"; LANG_NAME="Spanish" ;;
-@@ -1399,8 +1507,8 @@ prompt_local_ai_setup() {
+@@ -1399,8 +1509,8 @@ prompt_local_ai_setup() {
          print_info "💡 Tip: You can download additional models and voices later from"
          print_info "   System → Models in the Admin UI."
          
@@ -205,7 +207,7 @@ index dbe182c0..9044e016 100755
              yq -i '.providers.local.enabled = true' "config/ai-agent.yaml"
              print_success "✓ Local provider enabled in configuration"
          fi
-@@ -1430,8 +1538,8 @@ prompt_local_ai_setup() {
+@@ -1430,8 +1540,8 @@ prompt_local_ai_setup() {
              print_info "   until you complete the setup steps above."
          fi
          
@@ -216,7 +218,7 @@ index dbe182c0..9044e016 100755
              yq -i '.providers.local.enabled = false' "config/ai-agent.yaml"
          fi
      fi
-@@ -1751,7 +1859,18 @@ offer_cli_installation() {
+@@ -1751,7 +1861,18 @@ offer_cli_installation() {
      echo "  • agent rca       - Post-call root cause analysis"
      echo ""
      
