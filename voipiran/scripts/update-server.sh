@@ -55,11 +55,11 @@ trap 'rm -f "$state_hashes_before" "$tmp_paths"' EXIT
 hash_applied_state() {
     [ -f "$ROOT/.voipiran-state/modified.txt" ] || return 0
     while IFS= read -r f; do
-        [ -n "$f" ] && [ -f "$ROOT/$f" ] && sha256sum "$ROOT/$f"
+        [ -n "$f" ] && [ -f "$ROOT/$f" ] && (cd "$ROOT" && sha256sum "$f")
     done < "$ROOT/.voipiran-state/modified.txt"
     if [ -f "$ROOT/.voipiran-state/added.txt" ]; then
         while IFS= read -r f; do
-            [ -n "$f" ] && [ -f "$ROOT/$f" ] && sha256sum "$ROOT/$f"
+            [ -n "$f" ] && [ -f "$ROOT/$f" ] && (cd "$ROOT" && sha256sum "$f")
         done < "$ROOT/.voipiran-state/added.txt"
     fi
 }
