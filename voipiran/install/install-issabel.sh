@@ -363,6 +363,16 @@ if [ -f "$INSTALL_DIR/.env" ]; then
     chmod 640 "$INSTALL_DIR/.env" 2>/dev/null || true
 fi
 
+# ---------------------------------------------------------------------------
+# 5b. Admin UI password shared with the Connect panel (no one-time password)
+# ---------------------------------------------------------------------------
+log "Synchronizing Admin UI admin password with Connect panel"
+if bash "$CUSTOM_DIR/install/sync-admin-password.sh" --dir "$INSTALL_DIR"; then
+    info "Admin UI login uses the Connect panel admin password"
+else
+    warn "could not sync admin password from Connect panel; AVA will generate a one-time password"
+fi
+
 if [ "$PREPARE_ONLY" = true ]; then
     log "Prepare-only complete: $INSTALL_DIR"
     echo "Next (non-interactive full install): bash $INSTALL_DIR/voipiran/install/install-issabel.sh"
@@ -412,6 +422,8 @@ if [ -f "$INSTALL_DIR/config/ai-agent.local.yaml" ]; then
 fi
 if [ -f "$INSTALL_DIR/config/.first-run-password" ]; then
     echo "  One-time password file: $INSTALL_DIR/config/.first-run-password"
+elif grep -q '"password_source": "voipiran_panel"' "$INSTALL_DIR/config/users.json" 2>/dev/null; then
+    echo "  Admin UI password: same as Connect panel 'admin' user"
 else
     echo "  One-time password: cd $INSTALL_DIR && docker logs admin_ui 2>&1 | grep -i password"
 fi
@@ -428,7 +440,7 @@ fi
 echo "  Default pipeline  : ${AVA_DEFAULT_PIPELINE} (local AI: ${AVA_LOCAL_AI_SETUP}, no offline models downloaded)"
 echo ""
 echo "Next steps:"
-echo "  1. Open Admin UI, sign in as 'admin' with the one-time password, change it."
+echo "  1. Open Admin UI, sign in as 'admin' (same password as the Connect panel admin)."
 echo "  2. In the Admin UI configure provider API keys and Settings (Asterisk ARI already"
 echo "     configured on Issabel when ARI user was created; verify ARI credentials/transport)."
 echo "  3. Route calls to the 'from-ai-agent' dialplan context (or create a Custom Destination)."

@@ -26,11 +26,13 @@ voipiran/
 ├── install/
 │   ├── install-issabel.sh           # نصب‌کنندهٔ اصلی روی ایزابل (بدون سؤال)
 │   ├── ensure-docker-build-tools.sh # ارتقای Compose/Buildx در مسیر /usr/local
+│   ├── sync-admin-password.sh       # همگام‌سازی رمز ادمین از پنل Connect (/etc/issabel.conf)
 │   └── issabel-ari-setup.sh         # آماده‌سازی ARI و Dialplan روی ایزابل (با backup)
 ├── overlay/                  # فایل‌های کامل که جای فایل‌های upstream را می‌گیرند
 ├── patches/                  # پچ‌های کوچک روی فایل‌های upstream (*.patch)
 │                             #   0001: نصب غیرتعاملی و بدون مدل آفلاین
 │                             #   0002: استفاده از Buildx/Compose آماده در build admin_ui
+│                             #   0003: پذیرش bcrypt لاراول و رمز مشترک پنل Connect
 ├── config/                   # نمونهٔ تنظیمات سایت (بدون رمز واقعی)
 ├── scripts/
 │   ├── apply-custom.sh       # اعمال/برگرداندن overlay + patches روی یک checkout
@@ -63,11 +65,14 @@ sudo bash voipiran/install/install-issabel.sh --dir /opt/voipiran-ava
    `/usr/local/lib/docker/cli-plugins` در صورت نیاز (روی Rocky 8 / Issabel 5 لازم است).
 6. تنظیم مقادیر مخصوص ایزابل در `.env` (`HOST_PROJECT_ROOT`, `ASTERISK_UID/GID`,
    `AVA_BOT_ENABLED=false`) و پیکربندی خودکار ARI/Dialplan با `issabel-ari-setup.sh`.
-7. اجرای غیرتعاملی `./install.sh` با پیش‌فرض‌ها: pipeline برابر `openai_realtime`،
+7. **رمز مشترک ادمین**: هش bcrypt کاربر `admin` را از دیتابیس پنل Connect
+   (`voipiran.users`، با رمز root دیتابیس از `/etc/issabel.conf`) برمی‌دارد و در
+   `config/users.json` می‌نویسد؛ بنابراین رمز ورود Admin UI همان رمز ادمین پنل
+   اصلی روی پورت ۹۰۰۰ است و رمز یک‌بارمصرف ساخته نمی‌شود.
+8. اجرای غیرتعاملی `./install.sh` با پیش‌فرض‌ها: pipeline برابر `openai_realtime`،
    **بدون نصب مدل‌های آفلاین/محلی** (`AVA_LOCAL_AI_SETUP=0`)، بدون CLI و بدون AVA Bot؛
    نوشتن `config/ai-agent.local.yaml` و build/اجرای `admin_ui` و `ai_engine`.
-8. نمایش خلاصهٔ بررسی: وضعیت کانتینرها، health پورت‌های ۳۰۰۳ و ۱۵۰۰۰ و مسیر فایل
-   رمز یک‌بارمصرف `config/.first-run-password`.
+9. نمایش خلاصهٔ بررسی: وضعیت کانتینرها، health پورت‌های ۳۰۰۳ و ۱۵۰۰۰ و منبع رمز ادمین.
 
 گزینه‌های مفید:
 
@@ -82,8 +87,12 @@ bash voipiran/install/install-issabel.sh --bot
 ```
 
 نکته‌ها:
-- رمز اولیهٔ ورود به Admin UI در `/opt/voipiran-ava/config/.first-run-password`
-  (فقط root، mode 600) و لاگ `admin_ui` است؛ در اولین ورود تغییرش دهید.
+- ورود به Admin UI با کاربر `admin` و **همان رمز ادمین پنل Connect (پورت ۹۰۰۰)**
+  انجام می‌شود. اگر بعداً رمز ادمین پنل اصلی را عوض کردید، برای همگام‌سازی دوباره
+  اجرا کنید:
+  `sudo bash /opt/voipiran-ava/voipiran/install/sync-admin-password.sh`
+- اگر پنل Connect روی سرور پیدا نشود، نصب با هشدار ادامه می‌دهد و AVA مثل قبل
+  رمز یک‌بارمصرف در `config/.first-run-password` می‌سازد.
 - پورت ۳۰۰۳ را از طریق فایروال/VPN/پروکسی محدود کنید یا با تانل SSH وصل شوید:
   `ssh -L 3003:127.0.0.1:3003 root@SERVER`.
 - روی سرور ایران اگر `proxy.golang.org` بلاک باشد، پچ `0002` build مربوط به

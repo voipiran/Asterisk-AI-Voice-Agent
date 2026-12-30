@@ -64,8 +64,15 @@ curl -sS http://127.0.0.1:15000/health
   engine). Restrict `:3003` via firewall/VPN/reverse proxy or SSH tunnel
   (`ssh -L 3003:127.0.0.1:3003 root@host`). On the test host firewalld was not
   running.
-- Secrets: `config/.first-run-password` is created mode 600; `.env` is
-  `1000:root` 640; `.env.bak.*` backups should be mode 600.
+- Admin password: `sync-admin-password.sh` copies the Laravel bcrypt hash of
+  the Connect panel `admin` user (`voipiran.users`, DB root password read from
+  `mysqlrootpwd=` in `/etc/issabel.conf`) into `config/users.json` with
+  `password_source: voipiran_panel`, `must_change_password: false`. Patch
+  `0003` lets AVA verify bcrypt hashes. No `.first-run-password` is created;
+  after changing the panel admin password, re-run the helper.
+- Secrets: `config/users.json` and any fallback `.first-run-password` are mode
+  600 owned by UID 1000; `.env` is `1000:root` 640; `.env.bak.*` backups should
+  be mode 600.
 - Runtime files left untracked by install/preflight (`.env.bak.*`,
   `.preflight-ok`, `data/asterisk_status.json`, `data/knowledge/`) are expected
   and ignored by `update-server.sh`; do not commit them.

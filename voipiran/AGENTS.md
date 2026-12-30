@@ -58,6 +58,13 @@ overlay against a file upstream changed; revert customizations first
   default; `--apply` edits config, reloads Asterisk and optionally updates
   `--env-file` (keeps a mode-600 backup). Installer runs it automatically if ARI
   user is not configured.
+- `install/sync-admin-password.sh` - copies the Connect panel admin bcrypt hash
+  (`voipiran.users.password` where `user_name='admin'`) into AVA's
+  `config/users.json` (with `password_source: voipiran_panel` and
+  `must_change_password: false`) and deletes any pending `.first-run-password`.
+  Root password for MariaDB is read from `mysqlrootpwd=` in
+  `/etc/issabel.conf`. Installer runs it automatically (and warns/falls back to
+  AVA's one-time password if the Connect panel database is unavailable).
 - `overlay/` - complete replacement files copied over the upstream tree at apply
   time. Paths must be relative to the repo root. Forbidden overlay paths:
   `.git/`, `voipiran/`, `data/`, `secrets/`, `models/`, `.env`,
@@ -73,6 +80,11 @@ overlay against a file upstream changed; revert customizations first
     Docker CLI plugins stage in `admin_ui/Dockerfile` with official prebuilt
     Buildx/Compose binaries (avoids blocked Go proxy from Iran and large build
     cache/disk use; versions match upstream pins).
+  - `0003-admin-ui-bcrypt-shared-admin-password.patch`: adds `bcrypt` to the
+    passlib schemes in `admin_ui/backend/auth.py` (so Laravel `$2y$` hashes
+    verify) and makes `ensure_default_user()` skip rotation when the admin
+    entry has `password_source: voipiran_panel`. Changing this file requires
+    rebuilding the `admin_ui` image.
 - `scripts/apply-custom.sh` - applies/reverts overlay + patches to a git
   checkout. State is stored in `<target>/.voipiran-state/` (excluded locally via
   `.git/info/exclude`, never committed). `--revert` restores tracked files with
@@ -139,9 +151,13 @@ reports missing ARI or old Asterisk, record it and adapt via
 `install/issabel-ari-setup.sh`/docs; do not silently patch upstream files.
 
 On the server:
-- Admin UI: `http://<host>:3003`; initial password is generated once in
-  `config/.first-run-password` (mode 600) and `docker logs admin_ui`. Restrict
-  port 3003 via firewall/VPN/reverse proxy or use an SSH tunnel.
+- Admin UI: `http://<host>:3003`; password is the same as the Connect panel
+  `admin` user (bcrypt hash copied from `voipiran.users` into
+  `config/users.json`; no `.first-run-password`). If the Connect panel is not
+  found, AVA falls back to its one-time password in `docker logs admin_ui`.
+  Restrict port 3003 via firewall/VPN/reverse proxy or use an SSH tunnel.
+- If the Connect panel admin password is changed later, re-run
+  `sudo bash voipiran/install/sync-admin-password.sh` to copy the new hash.
 - Site config lives in `config/ai-agent.local.yaml` (written by patched
   `install.sh`, deep-merged over `config/ai-agent.yaml`). `.env` is
   `1000:root` mode 640 and contains secrets; `.env.bak.*` must stay mode 600.
