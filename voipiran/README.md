@@ -24,10 +24,13 @@ voipiran/
 ├── AGENTS.md                 # راهنمای مخصوص هوش مصنوعی‌ها (اول این را بخوانید)
 ├── README.md                 # همین فایل
 ├── install/
-│   ├── install-issabel.sh    # نصب‌کنندهٔ اصلی روی ایزابل
-│   └── issabel-ari-setup.sh  # آماده‌سازی ARI و Dialplan روی ایزابل (با backup)
+│   ├── install-issabel.sh           # نصب‌کنندهٔ اصلی روی ایزابل (بدون سؤال)
+│   ├── ensure-docker-build-tools.sh # ارتقای Compose/Buildx در مسیر /usr/local
+│   └── issabel-ari-setup.sh         # آماده‌سازی ARI و Dialplan روی ایزابل (با backup)
 ├── overlay/                  # فایل‌های کامل که جای فایل‌های upstream را می‌گیرند
 ├── patches/                  # پچ‌های کوچک روی فایل‌های upstream (*.patch)
+│                             #   0001: نصب غیرتعاملی و بدون مدل آفلاین
+│                             #   0002: استفاده از Buildx/Compose آماده در build admin_ui
 ├── config/                   # نمونهٔ تنظیمات سایت (بدون رمز واقعی)
 ├── scripts/
 │   ├── apply-custom.sh       # اعمال/برگرداندن overlay + patches روی یک checkout
@@ -51,13 +54,20 @@ cd /opt/voipiran-ava
 sudo bash voipiran/install/install-issabel.sh --dir /opt/voipiran-ava
 ```
 
-اسکریپت این کارها را انجام می‌دهد:
+اسکریپت کاملاً بدون سؤال اجرا می‌شود و این کارها را انجام می‌دهد:
 1. بررسی root، تشخیص ایزابل/سیستم‌عامل و نصب پیش‌نیازها (`git`, `python3`, ...).
 2. کلون یا استفادهٔ مجدد از checkout در مسیر `--dir` (پیش‌فرض `/opt/voipiran-ava`).
 3. اعمال `overlay/` و `patches/` با `scripts/apply-custom.sh`.
 4. اجرای `preflight.sh --apply-fixes --force` پروژه (نصب Docker در صورت نبود، ساخت `.env`).
-5. تنظیم مقادیر مخصوص ایزابل در `.env` (`HOST_PROJECT_ROOT`, `ASTERISK_UID/GID`).
-6. اجرای `./install.sh --ui` برای build و اجرای Admin UI روی پورت ۳۰۰۳.
+5. بررسی سازگاری Docker Compose/Buildx و نصب نسخه‌های جدیدتر در
+   `/usr/local/lib/docker/cli-plugins` در صورت نیاز (روی Rocky 8 / Issabel 5 لازم است).
+6. تنظیم مقادیر مخصوص ایزابل در `.env` (`HOST_PROJECT_ROOT`, `ASTERISK_UID/GID`,
+   `AVA_BOT_ENABLED=false`) و پیکربندی خودکار ARI/Dialplan با `issabel-ari-setup.sh`.
+7. اجرای غیرتعاملی `./install.sh` با پیش‌فرض‌ها: pipeline برابر `openai_realtime`،
+   **بدون نصب مدل‌های آفلاین/محلی** (`AVA_LOCAL_AI_SETUP=0`)، بدون CLI و بدون AVA Bot؛
+   نوشتن `config/ai-agent.local.yaml` و build/اجرای `admin_ui` و `ai_engine`.
+8. نمایش خلاصهٔ بررسی: وضعیت کانتینرها، health پورت‌های ۳۰۰۳ و ۱۵۰۰۰ و مسیر فایل
+   رمز یک‌بارمصرف `config/.first-run-password`.
 
 گزینه‌های مفید:
 
@@ -65,7 +75,19 @@ sudo bash voipiran/install/install-issabel.sh --dir /opt/voipiran-ava
 bash voipiran/install/install-issabel.sh --help
 bash voipiran/install/install-issabel.sh --prepare-only      # فقط آماده‌سازی، بدون build/start
 bash voipiran/install/install-issabel.sh --skip-docker       # Docker از قبل نصب است
+bash voipiran/install/install-issabel.sh --pipeline deepgram # تغییر pipeline پیش‌فرض
+# فعال‌سازی اختیاری مدل محلی/بات/CLI (پیش‌فرض خاموش است):
+bash voipiran/install/install-issabel.sh --local-ai --pipeline local_hybrid
+bash voipiran/install/install-issabel.sh --bot
 ```
+
+نکته‌ها:
+- رمز اولیهٔ ورود به Admin UI در `/opt/voipiran-ava/config/.first-run-password`
+  (فقط root، mode 600) و لاگ `admin_ui` است؛ در اولین ورود تغییرش دهید.
+- پورت ۳۰۰۳ را از طریق فایروال/VPN/پروکسی محدود کنید یا با تانل SSH وصل شوید:
+  `ssh -L 3003:127.0.0.1:3003 root@SERVER`.
+- روی سرور ایران اگر `proxy.golang.org` بلاک باشد، پچ `0002` build مربوط به
+  افزونه‌های Docker در `admin_ui` را با باینری‌های رسمی آماده انجام می‌دهد.
 
 ## به‌روزرسانی از upstream
 

@@ -237,6 +237,7 @@ if [ "$ENV_FILE" != "" ] && [ ! -f "$ENV_FILE" ]; then
     warn "env file not found, skipping env update: $ENV_FILE"
 elif [ "$ENV_FILE" != "" ] && [ -f "$ENV_FILE" ]; then
     cp -p "$ENV_FILE" "$ENV_FILE.bak.$TS"
+    chmod 600 "$ENV_FILE.bak.$TS" 2>/dev/null || true
     upsert() {
         local key="$1" value="$2"
         if grep -qE "^[#[:space:]]*${key}=" "$ENV_FILE"; then

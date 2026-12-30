@@ -35,20 +35,44 @@ overlay against a file upstream changed; revert customizations first
 
 ## Directory map (all inside `voipiran/`)
 
-- `install/install-issabel.sh` - entry point installer for Issabel. Clones the
-  `voipiran` branch checkout (default `/opt/voipiran-ava`), applies customizations,
-  runs upstream `preflight.sh --apply-fixes --force`, sets Issabel-specific `.env`
-  values, then runs upstream `./install.sh --ui`.
-- `install/issabel-ari-setup.sh` - optional helper to configure Asterisk ARI
+- `install/install-issabel.sh` - non-interactive entry point installer for
+  Issabel. Clones/uses the `voipiran` checkout (default `/opt/voipiran-ava`),
+  applies customizations, runs upstream `preflight.sh --apply-fixes --force`,
+  ensures compatible Docker Compose/Buildx plugins, configures ARI if needed,
+  sets Issabel-specific `.env` values, writes `config/ai-agent.local.yaml`, then
+  runs upstream `./install.sh` non-interactively and prints a verification
+  summary. Defaults: pipeline `openai_realtime`, local/offline AI off
+  (`AVA_LOCAL_AI_SETUP=0`), agent CLI skipped (`AVA_INSTALL_CLI=0`), AVA Bot
+  disabled (`AVA_BOT_ENABLED=false`). Opt in with `--local-ai`, `--bot`,
+  `--install-cli`, or `--pipeline`. Other flags: `--prepare-only`, `--ui-only`,
+  `--skip-ari`, `--skip-preflight`, `--skip-docker`; env overrides include
+  `AVA_DEFAULT_PIPELINE`, `AVA_LOCAL_AI_SETUP`, `AVA_INSTALL_CLI`,
+  `AVA_COMPOSE_VERSION`, `AVA_BUILDX_VERSION`.
+- `install/ensure-docker-build-tools.sh` - checks whether `docker compose build
+  --print` and `docker buildx bake --allow/--load` are supported; if not, installs
+  official Compose (default `v5.8.1`) and Buildx (default `v0.39.1`) binaries
+  into `/usr/local/lib/docker/cli-plugins` (higher precedence than distro rpm
+  plugins, no package changes). Needed on Rock/CentOS 8 (Issabel 5).
+- `install/issabel-ari-setup.sh` - helper to configure Asterisk ARI
   (http.conf / ari.conf) and dialplan context on Issabel with backups. Dry-run by
-  default; `--apply` edits config and reloads Asterisk.
+  default; `--apply` edits config, reloads Asterisk and optionally updates
+  `--env-file` (keeps a mode-600 backup). Installer runs it automatically if ARI
+  user is not configured.
 - `overlay/` - complete replacement files copied over the upstream tree at apply
   time. Paths must be relative to the repo root. Forbidden overlay paths:
   `.git/`, `voipiran/`, `data/`, `secrets/`, `models/`, `.env`,
   `config/ai-agent.local.yaml`.
 - `patches/` - `*.patch` files (`git diff` format from repo root) applied in
   lexical order with `git apply`. Do not create delete-file patches; prefer
-  overlay for replacements and patches only for small edits.
+  overlay for replacements and patches only for small edits. Current patches:
+  - `0001-noninteractive-install-defaults-and-no-local-models.patch`: makes
+    upstream `install.sh` non-interactive, writes defaults to
+    `config/ai-agent.local.yaml`, skips API-key prompts, CLI/model downloads,
+    `local_ai_server`, and AVA Bot, and guards `yq`/fstab/login edits.
+  - `0002-admin-ui-prebuilt-docker-plugins.patch`: replaces the Go-compiled
+    Docker CLI plugins stage in `admin_ui/Dockerfile` with official prebuilt
+    Buildx/Compose binaries (avoids blocked Go proxy from Iran and large build
+    cache/disk use; versions match upstream pins).
 - `scripts/apply-custom.sh` - applies/reverts overlay + patches to a git
   checkout. State is stored in `<target>/.voipiran-state/` (excluded locally via
   `.git/info/exclude`, never committed). `--revert` restores tracked files with
@@ -57,6 +81,8 @@ overlay against a file upstream changed; revert customizations first
 - `scripts/sync-upstream.sh` - dev-machine upstream sync (see above).
 - `scripts/update-server.sh` - server update from `origin/voipiran`: reverts
   customizations, fast-forwards, re-applies, rebuilds/restarts AVA services.
+  Its clean-tree check ignores untracked runtime files (`.env.bak.*`,
+  `.preflight-ok`, `data/asterisk_status.json`, `data/knowledge/`).
 - `scripts/rebuild-ava.sh` - manual `admin_ui`/`ai_engine` build + recreate.
 - `config/` - sanitized examples only (`env.issabel.example`,
   `ai-agent.local.yaml.example`). Never real secrets.
@@ -97,15 +123,30 @@ Issabel deployment, update with `voipiran/scripts/update-server.sh` instead.
 Do not bypass upstream update guards or call the in-app updater while
 customizations are applied.
 
-## Issabel deployment facts (verify on the actual host)
+## Issabel deployment facts
 
-The target is an Issabel PBX (CentOS/Rocky based; run `cat /etc/os-release`,
-`issabel-config`/version files, `asterisk -V` on the host and record results in
-`docs/issabel-notes.md`). Upstream v8 requires Docker + Compose v2 and Asterisk
-18+ with ARI. Issabel 4 is CentOS 7 (EOL): Docker CE 26.x is the last supported
-line and host `python3` must exist (>=3.6 with sqlite3) for upstream install
-helpers. If preflight reports missing ARI or old Asterisk, record it and adapt
-via `install/issabel-ari-setup.sh`/docs; do not silently patch upstream files.
+Verified on the Issabel 5 test host (2026-12-30): Rocky Linux 8.10, Asterisk
+18.19.0, host python 3.6.8, SELinux disabled, firewalld not running, Docker CE
+26.1.3 installed by preflight. Distro Compose/Buildx were too old, so the
+installer upgraded them under `/usr/local/lib/docker/cli-plugins` (Compose
+v5.8.1, Buildx v0.39.1). See `docs/issabel-notes.md` for host facts and
+verification commands, and `docs/deployment-log.md` for install evidence.
+
+Upstream v8 requires Docker + Compose v2 and Asterisk 18+ with ARI. Issabel 4 is
+CentOS 7 (EOL): Docker CE 26.x is the last supported line and host `python3`
+must exist (>=3.6 with sqlite3) for upstream install helpers. If preflight
+reports missing ARI or old Asterisk, record it and adapt via
+`install/issabel-ari-setup.sh`/docs; do not silently patch upstream files.
+
+On the server:
+- Admin UI: `http://<host>:3003`; initial password is generated once in
+  `config/.first-run-password` (mode 600) and `docker logs admin_ui`. Restrict
+  port 3003 via firewall/VPN/reverse proxy or use an SSH tunnel.
+- Site config lives in `config/ai-agent.local.yaml` (written by patched
+  `install.sh`, deep-merged over `config/ai-agent.yaml`). `.env` is
+  `1000:root` mode 640 and contains secrets; `.env.bak.*` must stay mode 600.
+- Only `admin_ui` and `ai_engine` run by default; local AI (`local_ai_server`)
+  and AVA Bot are not installed unless explicitly opted in.
 
 Useful host checks:
 ```bash
@@ -120,9 +161,11 @@ id asterisk
 
 ## Current status
 
-- Structure created (branch `voipiran`): installer, overlay/patch tooling,
-  server update/rebuild scripts, docs, sanitized config examples.
-- Not yet installed/tested on an Issabel host. Next step: run
-  `install-issabel.sh` on the target Issabel, test Admin UI, configure ARI and
-  dialplan (see `docs/deployment-log.md`), then make first web customization
-  through `overlay/`.
+- Installed successfully and verified on the Issabel 5 test host
+  (`192.168.2.101`) on 2026-12-30 at commit `c1ead0ef`: `admin_ui` (:3003) and
+  `ai_engine` (:15000) healthy, ARI connected, `from-ai-agent` dialplan added,
+  no local AI/Bot containers. See `docs/deployment-log.md`.
+- Remaining on-host setup: Admin UI first login/provider API key, routing a test
+  call to `from-ai-agent`, and restricting port 3003 (firewalld was off).
+- Next development step: first web customization via `overlay/` (e.g. Persian
+  UI/RTL), then rebuild `admin_ui` with `scripts/rebuild-ava.sh admin_ui`.

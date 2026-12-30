@@ -54,7 +54,9 @@ if [ -d "$ROOT/.voipiran-state" ]; then
     bash "$ROOT/voipiran/scripts/apply-custom.sh" --target "$ROOT" --revert
 fi
 
-if [ -n "$(git status --porcelain)" ]; then
+# Ignore untracked runtime artifacts (.env.bak.*, .preflight-ok,
+# data/asterisk_status.json, data/knowledge/) created by the installer.
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     die "working tree is not clean; commit/stash changes first"
 fi
 
