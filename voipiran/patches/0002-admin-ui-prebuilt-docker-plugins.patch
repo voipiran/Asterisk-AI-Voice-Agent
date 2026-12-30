@@ -1,0 +1,39 @@
+diff --git a/admin_ui/Dockerfile b/admin_ui/Dockerfile
+index 10fdce6b..ade2ea7d 100644
+--- a/admin_ui/Dockerfile
++++ b/admin_ui/Dockerfile
+@@ -10,11 +10,29 @@ COPY admin_ui/frontend/ .
+ RUN npm run build
+ # Note: devDependencies are only in builder stage, not in final image
+ 
+-FROM golang:1.26-bookworm AS docker-plugins
+-COPY updater/build-docker-plugins.sh /build-docker-plugins.sh
+-RUN --mount=type=cache,target=/go/pkg/mod \
+-    --mount=type=cache,target=/root/.cache/go-build \
+-    GOMAXPROCS=2 sh /build-docker-plugins.sh
++# VoIPiran: use official prebuilt Docker CLI plugins matching the upstream pinned
++# versions (buildx v0.39.1, compose v5.8.1) instead of compiling Go modules,
++# which is unreliable/blocked from Iran and heavy on small PBX disks.
++FROM debian:bookworm-slim AS docker-plugins
++ARG BUILDX_VERSION=v0.39.1
++ARG COMPOSE_VERSION=v5.8.1
++ARG TARGETARCH
++RUN apt-get update \
++    && apt-get install -y --no-install-recommends ca-certificates curl \
++    && rm -rf /var/lib/apt/lists/* \
++    && case "${TARGETARCH:-amd64}" in \
++         amd64) BX_ARCH=amd64; DC_ARCH=x86_64 ;; \
++         arm64) BX_ARCH=arm64; DC_ARCH=aarch64 ;; \
++         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
++       esac \
++    && mkdir -p /out \
++    && curl -fsSL --retry 3 -o /out/docker-buildx \
++       "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BX_ARCH}" \
++    && curl -fsSL --retry 3 -o /out/docker-compose \
++       "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-${DC_ARCH}" \
++    && chmod 0755 /out/docker-buildx /out/docker-compose \
++    && /out/docker-buildx version \
++    && /out/docker-compose version
+ 
+ # Stage 2: Backend + Runtime
+ FROM python:3.11-slim-bookworm
